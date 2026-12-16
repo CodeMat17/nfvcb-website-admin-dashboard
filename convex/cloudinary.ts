@@ -41,8 +41,8 @@ const folderArg = v.union(...MEDIA_FOLDERS.map((f) => v.literal(f)));
 export const signUpload = action({
   args: { folder: folderArg },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    // Any signed-in administrator who may edit content.
+    await ctx.runQuery(internal.admins.requireEditorQuery, {});
 
     const { cloudName, apiKey, apiSecret } = config();
     const publicId = newPublicId(args.folder);

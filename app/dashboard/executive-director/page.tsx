@@ -5,28 +5,36 @@ import { useQuery, useMutation, useAction } from "convex/react";
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
-  Check,
   ImagePlus,
-  Loader2,
   Plus,
   Trash2,
   User,
 } from "lucide-react";
-import Link from "next/link";
 import Image from "next/image";
+import {
+  Button,
+  Field as KitField,
+  Loading,
+  Notice,
+  PageHeader,
+  PublishSwitch,
+  Section,
+  errorText,
+  fieldClass,
+} from "@/components/admin/kit";
 import imageCompression from "browser-image-compression";
 
 const MAX_IMAGE_KB = 100;
 
 const textareaClass =
-  "w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm dark:bg-input/30";
+  "w-full min-w-0 rounded-lg border border-input bg-background px-3 py-2 text-sm leading-relaxed outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40";
+
+function Input(props: React.ComponentProps<"input">) {
+  return <input {...props} className={fieldClass} />;
+}
 
 type Entry = { title: string; org: string; note?: string };
 type Row = Record<string, string | undefined>;
@@ -103,25 +111,11 @@ function paragraphs(value: string): string[] {
   return value.split(/\n\s*\n/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
 }
 
-function Field({
-  label,
-  required,
-  hint,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  children: React.ReactNode;
-}) {
+function Field({ label, required, hint, children }: { label: string; required?: boolean; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1">
-      <label className="text-sm font-medium">
-        {label} {required && <span className="text-destructive">*</span>}
-      </label>
+    <KitField label={required ? `${label} *` : label} hint={hint}>
       {children}
-      {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
-    </div>
+    </KitField>
   );
 }
 
@@ -151,7 +145,7 @@ function RowsEditor<T extends Row>({
   return (
     <div className="space-y-2">
       {rows.map((row, i) => (
-        <div key={i} className="flex gap-2 items-start rounded-lg border p-2">
+        <div key={i} className="flex items-start gap-2 rounded-xl border border-border p-2.5">
           <div className="flex-1 grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
             {columns.map((c) =>
               c.multiline ? (
@@ -174,35 +168,35 @@ function RowsEditor<T extends Row>({
             )}
           </div>
           <div className="flex shrink-0">
-            <Button type="button" size="icon" variant="ghost" className="h-8 w-8" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">
-              <ArrowUp className="h-4 w-4" />
+            <Button variant="ghost" className="size-8 px-0" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">
+              <ArrowUp className="size-4" />
             </Button>
-            <Button type="button" size="icon" variant="ghost" className="h-8 w-8" disabled={i === rows.length - 1} onClick={() => move(i, 1)} title="Move down">
-              <ArrowDown className="h-4 w-4" />
+            <Button variant="ghost" className="size-8 px-0" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="Move down">
+              <ArrowDown className="size-4" />
             </Button>
             <Button
-              type="button"
-              size="icon"
               variant="ghost"
-              className="h-8 w-8 text-destructive hover:text-destructive"
+              className="size-8 px-0 text-destructive hover:text-destructive"
               onClick={() => onChange(rows.filter((_, j) => j !== i))}
-              title="Remove"
+              aria-label="Remove row"
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="size-4" />
             </Button>
           </div>
         </div>
       ))}
-      <Button type="button" variant="outline" size="sm" onClick={add}>
-        <Plus className="h-4 w-4 mr-1" /> {addLabel}
+      <Button variant="small" onClick={add}>
+        <Plus className="size-3.5" /> {addLabel}
       </Button>
     </div>
   );
 }
 
 export default function ExecutiveDirectorPage() {
-  const profile = useQuery(api.executiveDirector.get);
+  const profile = useQuery(api.executiveDirector.getForEditor);
   const saveProfile = useMutation(api.executiveDirector.save);
+  const setPublished = useMutation(api.executiveDirector.setPublished);
+  const [publishing, setPublishing] = useState(false);
   const signUpload = useAction(api.cloudinary.signUpload);
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
@@ -313,57 +307,56 @@ export default function ExecutiveDirectorPage() {
       } as Parameters<typeof saveProfile>[0]);
 
       setImageFile(null);
-      setSuccess("Profile saved. The public site picks up changes within 5 minutes.");
+      setSuccess("Profile saved. The public site shows the change within a minute.");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setError(errorText(err));
     } finally {
       setLoading(false);
     }
   }
 
-  if (!loaded) {
-    return (
-      <div className="py-24 flex justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  if (!loaded) return <Loading />;
+
+  const live = !!profile && profile.published !== false;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-12 space-y-8">
-      <div className="flex items-center gap-3">
-        <Link href="/dashboard">
-          <Button variant="ghost" size="icon" className="h-8 w-8">
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-        </Link>
-        <div>
-          <h1 className="text-2xl font-bold">Executive Director</h1>
-          <p className="text-muted-foreground text-sm mt-0.5">
-            Profile shown on the Management page and the Executive Director page.
-          </p>
-        </div>
+    <div>
+      <PageHeader
+        label="People"
+        title="Executive Director"
+        lead="The profile on the Management page and the Executive Director page."
+        actions={
+          profile && (
+            <PublishSwitch
+              published={live}
+              busy={publishing}
+              onChange={async (next) => {
+                setPublishing(true);
+                setError(null);
+                try {
+                  await setPublished({ published: next });
+                  setSuccess(next ? "The profile is live." : "The profile is hidden from the website.");
+                } catch (err) {
+                  setError(errorText(err));
+                } finally {
+                  setPublishing(false);
+                }
+              }}
+            />
+          )
+        }
+      />
+
+      <div className="mt-8 space-y-3">
+        {success && <Notice tone="success">{success}</Notice>}
+        {profile === null && <Notice>No profile exists yet. Fill in the form and save to create it.</Notice>}
       </div>
 
-      {success && (
-        <p className="text-sm text-nfvcb-green bg-nfvcb-green/10 px-3 py-2 rounded-md flex items-center gap-1.5">
-          <Check className="h-4 w-4" /> {success}
-        </p>
-      )}
-      {profile === null && (
-        <p className="text-sm bg-muted px-3 py-2 rounded-md">
-          No profile exists yet. Fill in the form and save to create it.
-        </p>
-      )}
-
-      <form onSubmit={handleSubmit} className="space-y-6" noValidate>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Basics</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid sm:grid-cols-2 gap-4">
+      <form onSubmit={handleSubmit} noValidate className="divide-y divide-border">
+        <Section title="Basics" description="Name and role as they appear in headings and captions.">
+          <div className="grid gap-5">
+            <div className="grid gap-5 sm:grid-cols-2">
               <Field label="Full name" required>
                 <Input value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Dr. Jane Doe, PhD" />
               </Field>
@@ -400,47 +393,28 @@ export default function ExecutiveDirectorPage() {
                 addLabel="Add detail"
               />
             </Field>
-          </CardContent>
-        </Card>
+          </div>
+        </Section>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Photo</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-xs text-muted-foreground">
-              Portrait orientation works best. Compressed to ≤{MAX_IMAGE_KB} KB and converted to WebP.
-            </p>
-            {imagePreview ? (
-              <div className="relative w-40 aspect-[4/5] rounded-lg overflow-hidden border bg-muted">
+        <Section title="Photo" description={`Portrait orientation works best. Saved as WebP, under ${MAX_IMAGE_KB} KB.`}>
+          <div className="grid gap-3">
+            <div className="relative aspect-[4/5] w-40 overflow-hidden rounded-2xl border border-border bg-surface">
+              {imagePreview ? (
                 <Image src={imagePreview} alt="Photo preview" fill unoptimized className="object-cover object-top" />
-              </div>
-            ) : (
-              <div className="w-40 aspect-[4/5] rounded-lg border bg-muted flex items-center justify-center">
-                <User className="h-8 w-8 text-muted-foreground" />
-              </div>
-            )}
-            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageChange} />
-            <Button type="button" variant="outline" size="sm" disabled={imageCompressing} onClick={() => fileInputRef.current?.click()}>
-              {imageCompressing ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> Compressing…
-                </>
               ) : (
-                <>
-                  <ImagePlus className="h-4 w-4 mr-1.5" /> {imagePreview ? "Change Photo" : "Select Photo"}
-                </>
+                <User className="absolute inset-0 m-auto size-8 text-muted-foreground/60" />
               )}
+            </div>
+            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageChange} />
+            <Button variant="small" className="w-fit" busy={imageCompressing} onClick={() => fileInputRef.current?.click()}>
+              <ImagePlus className="size-3.5" /> {imagePreview ? "Change photo" : "Add photo"}
             </Button>
-          </CardContent>
-        </Card>
+          </div>
+        </Section>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Biography</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <Field label="Biography" hint="Separate paragraphs with a blank line. The first paragraph is also shown on the Management page.">
+        <Section title="Biography" description="The first paragraph also appears on the Management page.">
+          <div className="grid gap-5">
+            <Field label="Biography" hint="Separate paragraphs with a blank line.">
               <textarea rows={12} className={textareaClass} value={form.bio} onChange={(e) => set("bio", e.target.value)} />
             </Field>
             <Field label="Vision statement" hint="Shown as a pull quote on the profile.">
@@ -449,47 +423,29 @@ export default function ExecutiveDirectorPage() {
             <Field label="Areas of expertise" hint="One per line.">
               <textarea rows={6} className={textareaClass} value={form.expertise} onChange={(e) => set("expertise", e.target.value)} />
             </Field>
-          </CardContent>
-        </Card>
+          </div>
+        </Section>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Key achievements</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <RowsEditor
-              rows={form.achievements}
-              columns={[
-                { key: "title", label: "Title" },
-                { key: "body", label: "Description", multiline: true },
-              ]}
-              onChange={(rows) => set("achievements", rows)}
-              addLabel="Add achievement"
-            />
-          </CardContent>
-        </Card>
+        <Section title="Key achievements">
+          <RowsEditor
+            rows={form.achievements}
+            columns={[
+              { key: "title", label: "Title" },
+              { key: "body", label: "Description", multiline: true },
+            ]}
+            onChange={(rows) => set("achievements", rows)}
+            addLabel="Add achievement"
+          />
+        </Section>
 
         {ENTRY_SECTIONS.map(([key, title]) => (
-          <Card key={key}>
-            <CardHeader>
-              <CardTitle className="text-base">{title}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <RowsEditor
-                rows={form[key]}
-                columns={ENTRY_COLUMNS}
-                onChange={(rows) => set(key, rows)}
-                addLabel="Add entry"
-              />
-            </CardContent>
-          </Card>
+          <Section key={key} title={title}>
+            <RowsEditor rows={form[key]} columns={ENTRY_COLUMNS} onChange={(rows) => set(key, rows)} addLabel="Add entry" />
+          </Section>
         ))}
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Quotes</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
+        <Section title="Quotes and foreword">
+          <div className="grid gap-5">
             <RowsEditor
               rows={form.quotes}
               columns={[
@@ -502,21 +458,14 @@ export default function ExecutiveDirectorPage() {
             <Field label="Service Charter foreword">
               <textarea rows={5} className={textareaClass} value={form.foreword} onChange={(e) => set("foreword", e.target.value)} />
             </Field>
-          </CardContent>
-        </Card>
+          </div>
+        </Section>
 
-        {error && (
-          <p className="text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-md">{error}</p>
-        )}
-
-        <div className="sticky bottom-4">
-          <Button
-            type="submit"
-            disabled={loading || imageCompressing}
-            className="bg-nfvcb-green hover:bg-nfvcb-green/90 shadow-lg"
-          >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save Profile"}
+        <div className="glass sticky bottom-0 -mx-5 flex flex-wrap items-center gap-3 border-t border-border px-5 py-4 sm:-mx-8 sm:px-8 lg:-mx-12 lg:px-12">
+          <Button type="submit" busy={loading} disabled={imageCompressing}>
+            Save profile
           </Button>
+          {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
       </form>
     </div>

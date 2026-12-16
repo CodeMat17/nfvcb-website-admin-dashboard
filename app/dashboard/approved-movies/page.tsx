@@ -4,20 +4,20 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
+import { ArrowRight, Pencil, Trash2, UploadCloud } from "lucide-react";
+import { useAdmin } from "@/components/admin/admin-context";
 import {
-  ArrowLeft,
-  Check,
-  Film,
-  Loader2,
-  Pencil,
-  Trash2,
-  UploadCloud,
-  X,
-} from "lucide-react";
+  Button,
+  Empty,
+  Field,
+  Loading,
+  Notice,
+  PageHeader,
+  PublishedPill,
+  errorText,
+  fieldClass,
+} from "@/components/admin/kit";
 import {
   parseApprovedMoviesWorkbook,
   type ParsedMovie,
@@ -33,6 +33,7 @@ type PostDoc = {
   author: string;
   date?: string;
   movieCount: number;
+  published?: boolean;
 };
 
 function sanitizeText(value: string, maxLen: number): string {
@@ -59,7 +60,9 @@ function parseMonth(month: string): Date | null {
 }
 
 export default function ApprovedMoviesDashboardPage() {
-  const posts = useQuery(api.approvedMovies.listPosts, {}) as PostDoc[] | undefined;
+  const admin = useAdmin();
+  const posts = useQuery(api.approvedMovies.listPostsAll) as PostDoc[] | undefined;
+  const [publishingId, setPublishingId] = useState<Id<"approvedMovies"> | null>(null);
   const bulkImport = useMutation(api.approvedMovies.bulkImport);
   const updatePost = useMutation(api.approvedMovies.updatePost);
   const removePost = useMutation(api.approvedMovies.removePost);
@@ -145,7 +148,7 @@ export default function ApprovedMoviesDashboardPage() {
       resetUploadForm();
       setShowUpload(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Import failed.");
+      setError(errorText(err));
     } finally {
       setSubmitting(false);
     }
@@ -178,9 +181,24 @@ export default function ApprovedMoviesDashboardPage() {
       setSuccess("Post updated.");
       cancelEdit();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Update failed.");
+      setError(errorText(err));
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  async function togglePublished(post: PostDoc) {
+    const next = post.published === false;
+    setPublishingId(post._id);
+    setError(null);
+    setSuccess(null);
+    try {
+      await updatePost({ id: post._id, published: next });
+      setSuccess(next ? `${post.title} is live.` : `${post.title} is hidden from the website.`);
+    } catch (err: unknown) {
+      setError(errorText(err));
+    } finally {
+      setPublishingId(null);
     }
   }
 
@@ -191,267 +209,167 @@ export default function ApprovedMoviesDashboardPage() {
       await removePost({ id });
       setSuccess("Batch deleted.");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Delete failed.");
+      setError(errorText(err));
     } finally {
       setDeletingId(null);
     }
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-12 space-y-8">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Link href="/dashboard">
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <ArrowLeft className="h-4 w-4" />
+    <div className="space-y-10">
+      <PageHeader
+        label="Content"
+        title="Approved films"
+        lead="Each month's list of films the Board has classified, imported from the FCC's Excel sheet."
+        actions={
+          !showUpload && (
+            <Button
+              onClick={() => {
+                resetUploadForm();
+                setShowUpload(true);
+              }}
+            >
+              <UploadCloud className="size-4" /> Import a month
             </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">Approved Movies</h1>
-            <p className="text-muted-foreground text-sm mt-0.5">
-              Upload monthly Excel lists, then update or delete batches.
-            </p>
-          </div>
-        </div>
-        {!showUpload && (
-          <Button
-            onClick={() => {
-              resetUploadForm();
-              setShowUpload(true);
-            }}
-            className="bg-nfvcb-green hover:bg-nfvcb-green/90 shrink-0"
-          >
-            <UploadCloud className="h-4 w-4 mr-1.5" /> Upload Excel
-          </Button>
-        )}
-      </div>
+          )
+        }
+      />
 
-      {error && !showUpload && (
-        <p className="text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-md">
-          {error}
-        </p>
-      )}
-
-      {success && !showUpload && (
-        <p className="text-sm text-nfvcb-green bg-nfvcb-green/10 px-3 py-2 rounded-md flex items-center gap-1.5">
-          <Check className="h-4 w-4" /> {success}
-        </p>
-      )}
+      {error && !showUpload && <Notice tone="danger">{error}</Notice>}
+      {success && !showUpload && <Notice tone="success">{success}</Notice>}
 
       {showUpload && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Upload Approved Movies Excel</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleImport} className="space-y-5" noValidate>
-              <div className="space-y-1">
-                <label className="text-sm font-medium">
-                  Excel file (.xlsx) <span className="text-destructive">*</span>
-                </label>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls"
-                  onChange={handleFile}
-                  className="block w-full text-sm file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-nfvcb-green/10 file:text-nfvcb-green file:font-medium"
-                />
-                {parsing && (
-                  <p className="text-xs text-muted-foreground flex items-center gap-1.5">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {fileName}…
-                  </p>
-                )}
-                {parsedMovies && !parsing && (
-                  <p className="text-xs text-nfvcb-green">
-                    Found {parsedMovies.length} movies in {fileName}.
-                  </p>
-                )}
-                {warnings.map((w) => (
-                  <p key={w} className="text-xs text-amber-600">{w}</p>
-                ))}
-              </div>
-
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">
-                    Month <span className="text-destructive">*</span>
-                  </label>
-                  <MonthYearPicker value={monthDate} onChange={setMonthDate} />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">Published by</label>
-                  <Input
-                    value={author}
-                    onChange={(e) => setAuthor(e.target.value.slice(0, 100))}
-                    placeholder="FCC"
-                  />
-                </div>
-              </div>
-
-              {error && (
-                <p className="text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-md">
-                  {error}
+        <form onSubmit={handleImport} noValidate className="rounded-2xl border border-border p-6 sm:p-8">
+          <h2 className="text-lg font-semibold tracking-tight">Import a month&apos;s list</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Upload the Excel workbook. Each row becomes a film; you can correct individual films afterwards.
+          </p>
+          <div className="mt-6 grid gap-5">
+            <Field label="Excel file (.xlsx)">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleFile}
+                className="block w-full text-sm text-muted-foreground file:mr-3 file:h-9 file:rounded-full file:border-0 file:bg-foreground file:px-4 file:text-sm file:font-medium file:text-background"
+              />
+              {parsing && <p className="text-xs text-muted-foreground">Reading {fileName}…</p>}
+              {parsedMovies && !parsing && (
+                <p className="text-xs text-primary">
+                  Found {parsedMovies.length} films in {fileName}.
                 </p>
               )}
-
-              <div className="flex gap-2 pt-1">
-                <Button
-                  type="submit"
-                  disabled={submitting || parsing || !parsedMovies}
-                  className="bg-nfvcb-green hover:bg-nfvcb-green/90"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <>
-                      <UploadCloud className="h-4 w-4 mr-1.5" /> Import Movies
-                    </>
-                  )}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    resetUploadForm();
-                    setShowUpload(false);
-                  }}
-                >
-                  <X className="h-4 w-4 mr-1" /> Cancel
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
+              {warnings.map((w) => (
+                <p key={w} className="text-xs text-gold">
+                  {w}
+                </p>
+              ))}
+            </Field>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Field label="Month">
+                <MonthYearPicker value={monthDate} onChange={setMonthDate} />
+              </Field>
+              <Field label="Published by">
+                <input
+                  value={author}
+                  onChange={(e) => setAuthor(e.target.value.slice(0, 100))}
+                  placeholder="FCC"
+                  className={fieldClass}
+                />
+              </Field>
+            </div>
+            {error && <Notice tone="danger">{error}</Notice>}
+            <div className="flex gap-2">
+              <Button type="submit" busy={submitting} disabled={parsing || !parsedMovies}>
+                <UploadCloud className="size-4" /> Import and publish
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  resetUploadForm();
+                  setShowUpload(false);
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </form>
       )}
 
-      <div className="space-y-3">
-        <h2 className="font-semibold text-sm uppercase tracking-wider text-muted-foreground">
-          All Batches ({posts?.length ?? "…"})
-        </h2>
-
-        {posts === undefined && (
-          <div className="py-10 flex justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        )}
-
-        <div className="grid sm:grid-cols-2 gap-4">
-          {posts?.map((post) => (
-            <Card key={post._id} className={editingId === post._id ? "border-nfvcb-green" : ""}>
-              <CardContent className="py-5 space-y-3">
-                {editingId === post._id ? (
-                  <div className="space-y-3">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Edit batch
-                    </p>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-muted-foreground">
-                        Month <span className="text-destructive">*</span>
-                      </label>
-                      <MonthYearPicker value={editMonthDate} onChange={setEditMonthDate} />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-muted-foreground">
-                        Published by
-                      </label>
-                      <Input
-                        value={editAuthor}
-                        onChange={(e) => setEditAuthor(e.target.value.slice(0, 100))}
-                        placeholder="FCC"
-                      />
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      Title and URL become{" "}
-                      <span className="font-medium">
-                        Approved Movies -{" "}
-                        {editMonthDate ? format(editMonthDate, "MMMM yyyy") : "…"}
-                      </span>
-                      . Edit the films themselves under &quot;View / edit films&quot;.
-                    </p>
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        disabled={savingEdit}
-                        onClick={() => saveEdit(post._id)}
-                        className="bg-nfvcb-green hover:bg-nfvcb-green/90"
-                      >
-                        {savingEdit ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                        ) : (
-                          <Check className="h-3.5 w-3.5 mr-1" />
-                        )}
-                        Save
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={cancelEdit} disabled={savingEdit}>
-                        <X className="h-3.5 w-3.5 mr-1" /> Cancel
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="p-2 rounded-lg bg-nfvcb-green/10 shrink-0">
-                          <Film className="h-4 w-4 text-nfvcb-green" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-sm truncate">{post.title}</p>
-                          <p className="text-xs text-muted-foreground">{post.month}</p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-bold text-[#fea600] bg-[#fea600]/10 px-2 py-1 rounded-full shrink-0">
-                        {post.movieCount} films
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-muted-foreground">Published by {post.author}</p>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <Link
-                        href={`/dashboard/approved-movies/${post._id}`}
-                        className="text-xs text-primary font-medium underline-offset-2 hover:underline"
-                      >
-                        View / edit films
-                      </Link>
-                      <div className="flex gap-1">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => startEdit(post)}
-                          title="Rename batch"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-destructive hover:text-destructive"
-                          onClick={() => handleDelete(post._id)}
-                          disabled={deletingId === post._id}
-                          title="Delete batch"
-                        >
-                          {deletingId === post._id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-
-        {posts?.length === 0 && (
-          <p className="text-sm text-muted-foreground text-center py-10">
-            No batches yet. Click &quot;Upload Excel&quot; to import a monthly list.
-          </p>
-        )}
-      </div>
+      {posts === undefined ? (
+        <Loading />
+      ) : posts.length === 0 ? (
+        <Empty title="No lists yet">Import a month&apos;s Excel sheet to publish its approved films.</Empty>
+      ) : (
+        <ul className="divide-y divide-border border-y border-border">
+          {posts.map((post) =>
+            editingId === post._id ? (
+              <li key={post._id} className="grid gap-4 py-5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Month">
+                    <MonthYearPicker value={editMonthDate} onChange={setEditMonthDate} />
+                  </Field>
+                  <Field label="Published by">
+                    <input
+                      value={editAuthor}
+                      onChange={(e) => setEditAuthor(e.target.value.slice(0, 100))}
+                      placeholder="FCC"
+                      className={fieldClass}
+                    />
+                  </Field>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  The title and web address become “Approved Movies - {editMonthDate ? format(editMonthDate, "MMMM yyyy") : "…"}”.
+                </p>
+                <div className="flex gap-2">
+                  <Button busy={savingEdit} onClick={() => saveEdit(post._id)}>
+                    Save
+                  </Button>
+                  <Button variant="ghost" onClick={cancelEdit} disabled={savingEdit}>
+                    Cancel
+                  </Button>
+                </div>
+              </li>
+            ) : (
+              <li key={post._id} className="flex flex-wrap items-center gap-4 py-4 sm:flex-nowrap">
+                <Link href={`/dashboard/approved-movies/${post._id}`} className="group min-w-0 flex-1">
+                  <p className="truncate font-medium group-hover:text-primary">{post.month}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {post.movieCount} films · published by {post.author}
+                  </p>
+                </Link>
+                <PublishedPill published={post.published !== false} />
+                <div className="flex shrink-0 gap-1">
+                  <Button variant="small" busy={publishingId === post._id} onClick={() => togglePublished(post)}>
+                    {post.published === false ? "Publish" : "Hide"}
+                  </Button>
+                  <Button variant="small" onClick={() => startEdit(post)} aria-label={`Rename ${post.title}`}>
+                    <Pencil className="size-3.5" />
+                  </Button>
+                  {admin.isSuperAdmin && (
+                    <Button
+                      variant="small"
+                      className="text-destructive"
+                      busy={deletingId === post._id}
+                      onClick={() => handleDelete(post._id)}
+                      aria-label={`Delete ${post.title}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
+                  <Link
+                    href={`/dashboard/approved-movies/${post._id}`}
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium hover:bg-foreground/[0.05]"
+                  >
+                    Films <ArrowRight className="size-3.5" />
+                  </Link>
+                </div>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
     </div>
   );
 }

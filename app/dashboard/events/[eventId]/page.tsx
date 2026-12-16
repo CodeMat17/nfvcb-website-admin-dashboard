@@ -4,11 +4,11 @@ import { use, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ExternalLink, Loader2, Trash2 } from "lucide-react";
+import { ArrowUpRight, Trash2 } from "lucide-react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { useAdmin } from "@/components/admin/admin-context";
+import { Button, Empty, Loading, PageHeader, PublishSwitch, btn } from "@/components/admin/kit";
 import { EventForm } from "@/components/events/event-form";
 import { GuestsPanel } from "@/components/events/guests-panel";
 import { SponsorsPanel } from "@/components/events/sponsors-panel";
@@ -17,7 +17,8 @@ import { UpdatesPanel } from "@/components/events/updates-panel";
 import { errorMessage } from "@/components/events/shared";
 import { cn } from "@/lib/utils";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.nfvcb.gov.ng";
+// The public website, for "View page" links.
+const SITE_URL = process.env.NEXT_PUBLIC_PUBLIC_SITE_URL ?? "https://www.nfvcb.gov.ng";
 
 const TABS = ["Details", "Guests", "Sponsors & partners", "Programme", "Live updates"] as const;
 type Tab = (typeof TABS)[number];
@@ -30,25 +31,24 @@ export default function EventEditorPage({
   const { eventId } = use(params);
   const data = useQuery(api.events.adminGet, { id: eventId });
   const removeEvent = useMutation(api.events.remove);
+  const setPublished = useMutation(api.events.setPublished);
+  const admin = useAdmin();
+  const [publishing, setPublishing] = useState(false);
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("Details");
   const [deleting, setDeleting] = useState(false);
 
-  if (data === undefined) {
-    return (
-      <div className="py-24 flex justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  if (data === undefined) return <Loading />;
   if (data === null) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-12 space-y-4">
-        <p>Event not found.</p>
-        <Link href="/dashboard/events" className="text-sm underline">
-          Back to events
-        </Link>
-      </div>
+      <Empty
+        title="Event not found"
+        action={
+          <Link href="/dashboard/events" className={btn.secondary}>
+            Back to events
+          </Link>
+        }
+      />
     );
   }
 
@@ -79,64 +79,67 @@ export default function EventEditorPage({
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-12 space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Link href="/dashboard/events">
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">{event.title}</h1>
-            <p className="text-muted-foreground text-sm mt-0.5">
-              {event.published ? "Published" : "Draft — not visible on the website"} · /events/{event.slug}
-            </p>
-          </div>
-        </div>
-        {event.published && (
-          <a href={`${SITE_URL}/events/${event.slug}`} target="_blank" rel="noreferrer">
-            <Button variant="outline" size="sm">
-              View page <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
-            </Button>
-          </a>
-        )}
-      </div>
+    <div className="space-y-8">
+      <PageHeader
+        back={{ href: "/dashboard/events", label: "Events" }}
+        label="Event"
+        title={event.title}
+        lead={`/events/${event.slug}`}
+        actions={
+          <>
+            <PublishSwitch
+              published={event.published}
+              busy={publishing}
+              onChange={async (next) => {
+                setPublishing(true);
+                try {
+                  await setPublished({ id: event._id, published: next });
+                } catch (err) {
+                  window.alert(errorMessage(err));
+                } finally {
+                  setPublishing(false);
+                }
+              }}
+            />
+            {event.published && (
+              <a href={`${SITE_URL}/events/${event.slug}`} target="_blank" rel="noreferrer" className={btn.secondary}>
+                View page <ArrowUpRight className="size-3.5" />
+              </a>
+            )}
+          </>
+        }
+      />
 
-      <div className="flex gap-1 border-b overflow-x-auto">
+      <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-border">
         {TABS.map((t) => (
           <button
             key={t}
             type="button"
+            role="tab"
+            aria-selected={tab === t}
             onClick={() => setTab(t)}
             className={cn(
-              "px-3 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors",
-              tab === t
-                ? "border-nfvcb-green text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+              "-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+              tab === t ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
             {t}
-            {counts[t] !== null && (
-              <span className="ml-1.5 text-xs text-muted-foreground">{counts[t]}</span>
-            )}
+            {counts[t] !== null && <span className="ml-1.5 text-xs text-muted-foreground">{counts[t]}</span>}
           </button>
         ))}
       </div>
 
       {tab === "Details" && (
         <>
-          <Card>
-            <CardContent className="py-5">
-              <EventForm key={event._id} event={event} />
-            </CardContent>
-          </Card>
-          <div className="flex justify-end">
-            <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={deleting} onClick={handleDelete}>
-              {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4 mr-1.5" />}
-              Delete event
-            </Button>
-          </div>
+          <EventForm key={event._id} event={event} />
+          {admin.isSuperAdmin && (
+            <div className="flex justify-end border-t border-border pt-6">
+              <Button variant="danger" busy={deleting} onClick={handleDelete}>
+                <Trash2 className="size-4" />
+                Delete event
+              </Button>
+            </div>
+          )}
         </>
       )}
       {tab === "Guests" && <GuestsPanel eventId={event._id} people={people} />}

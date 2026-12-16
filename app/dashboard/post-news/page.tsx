@@ -1,13 +1,24 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useAction, useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAdmin } from "@/components/admin/admin-context";
+import {
+  Button as KitButton,
+  Empty,
+  Field,
+  Loading,
+  Notice,
+  PageHeader,
+  Pill,
+  PublishSwitch,
+  PublishedPill,
+  errorText,
+  fieldClass,
+} from "@/components/admin/kit";
+import { cn } from "@/lib/utils";
 import {
   Select,
   SelectContent,
@@ -15,20 +26,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Pencil,
-  Trash2,
-  Plus,
-  X,
-  Check,
-  Loader2,
-  ArrowLeft,
-  ImagePlus,
-  XCircle,
-  Eye,
-  EyeOff,
-} from "lucide-react";
-import Link from "next/link";
+import { Pencil, Trash2, Plus, X, ImagePlus, Search } from "lucide-react";
 import Image from "next/image";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -117,7 +115,7 @@ function ToolbarButton({
       disabled={disabled}
       className={`px-2 py-1 text-sm rounded transition-colors disabled:opacity-40 ${
         active
-          ? "bg-nfvcb-green text-white"
+          ? "bg-foreground text-background"
           : "hover:bg-muted text-foreground"
       }`}
     >
@@ -337,6 +335,9 @@ export default function PostNewsPage() {
   const togglePublish = useMutation(api.news.togglePublish);
   const removeNews = useMutation(api.news.remove);
   const [togglingId, setTogglingId] = useState<Id<"news"> | null>(null);
+  const admin = useAdmin();
+  const [filter, setFilter] = useState<"all" | "live" | "drafts">("all");
+  const [query, setQuery] = useState("");
   const signUpload = useAction(api.cloudinary.signUpload);
 
   const [form, setForm] = useState(EMPTY_FORM);
@@ -415,6 +416,29 @@ export default function PostNewsPage() {
     setClearExistingImage(true);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
+
+  // Links from the overview: ?new=1 opens a blank article, ?edit=<id> an existing one.
+  const [handledLink, setHandledLink] = useState(false);
+  useEffect(() => {
+    if (handledLink || !editor || items === undefined) return;
+    setHandledLink(true);
+    const params = new URLSearchParams(window.location.search);
+    const edit = params.get("edit");
+    const target = edit ? items.find((i) => i._id === edit) : undefined;
+    if (target) void startEdit(target);
+    else if (params.get("new")) startCreate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, items, handledLink]);
+
+  const visible = useMemo(() => {
+    if (!items) return undefined;
+    const q = query.trim().toLowerCase();
+    return items.filter(
+      (i) =>
+        (filter === "all" || (filter === "live" ? !!i.publish : !i.publish)) &&
+        (!q || `${i.title} ${i.author ?? ""} ${i.category ?? ""}`.toLowerCase().includes(q)),
+    );
+  }, [items, filter, query]);
 
   function startCreate() {
     setEditingId(null);
@@ -547,7 +571,7 @@ export default function PostNewsPage() {
       setClearExistingImage(false);
       setShowForm(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setError(errorText(err));
     } finally {
       setLoading(false);
     }
@@ -559,7 +583,7 @@ export default function PostNewsPage() {
     try {
       await togglePublish({ id: item._id, publish: !item.publish });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to update publish status.");
+      setError(errorText(err));
     } finally {
       setTogglingId(null);
     }
@@ -575,401 +599,261 @@ export default function PostNewsPage() {
       setSuccess("Article deleted.");
       if (editingId === id) cancelForm();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Delete failed.");
+      setError(errorText(err));
     } finally {
       setDeletingId(null);
     }
   }
 
-  return (
-    <div className='max-w-4xl mx-auto px-4 py-12 space-y-8'>
-      <div className='flex items-center justify-between gap-4'>
-        <div className='flex items-center gap-3'>
-          <Link href='/dashboard'>
-            <Button variant='ghost' size='icon' className='h-8 w-8'>
-              <ArrowLeft className='h-4 w-4' />
-            </Button>
-          </Link>
-          <div>
-            <h1 className='text-2xl font-bold'>News Management</h1>
-            <p className='text-muted-foreground text-sm mt-0.5'>
-              Create, edit, and delete news articles.
-            </p>
-          </div>
-        </div>
-        {!showForm && (
-          <Button
-            onClick={startCreate}
-            className='bg-nfvcb-green hover:bg-nfvcb-green/90 shrink-0'>
-            <Plus className='h-4 w-4 mr-1.5' /> New Article
-          </Button>
-        )}
-      </div>
+  const categoryLabel: Record<string, string> = { news: "News", "press-release": "Press release", announcement: "Announcement" };
 
-      {success && !showForm && (
-        <p className='text-sm text-nfvcb-green bg-nfvcb-green/10 px-3 py-2 rounded-md flex items-center gap-1.5'>
-          <Check className='h-4 w-4' /> {success}
-        </p>
-      )}
+  return (
+    <div className="space-y-10">
+      <PageHeader
+        label="Content"
+        title="News"
+        lead="Articles, press releases and announcements."
+        actions={
+          !showForm && (
+            <KitButton onClick={startCreate}>
+              <Plus className="size-4" /> New article
+            </KitButton>
+          )
+        }
+      />
+
+      {success && !showForm && <Notice tone="success">{success}</Notice>}
+      {error && !showForm && <Notice tone="danger">{error}</Notice>}
 
       {showForm && (
-        <Card>
-          <CardHeader>
-            <CardTitle className='text-base'>
-              {editingId ? "Edit Article" : "New Article"}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSubmit} className='space-y-5' noValidate>
-              <div className='grid sm:grid-cols-2 gap-4'>
-                <div className='space-y-1'>
-                  <label className='text-sm font-medium'>
-                    Title <span className='text-destructive'>*</span>
-                  </label>
-                  <Input
-                    value={form.title}
-                    onChange={(e) =>
-                      setForm((f) => ({
-                        ...f,
-                        title: e.target.value.slice(0, MAX_TITLE),
-                      }))
-                    }
-                    placeholder='Article title'
-                    maxLength={MAX_TITLE}
-                  />
-                  <p className='text-[11px] text-muted-foreground text-right'>
-                    {form.title.length}/{MAX_TITLE}
-                  </p>
-                </div>
-                <div className='space-y-1'>
-                  <label className='text-sm font-medium'>Author</label>
-                  <Input
-                    value={form.author}
-                    onChange={(e) =>
-                      setForm((f) => ({
-                        ...f,
-                        author: e.target.value.slice(0, MAX_AUTHOR),
-                      }))
-                    }
-                    placeholder='Author name'
-                    maxLength={MAX_AUTHOR}
-                  />
-                </div>
-              </div>
+        <form onSubmit={handleSubmit} noValidate className="rounded-2xl border border-border p-6 sm:p-8">
+          <div className="flex items-start justify-between gap-4">
+            <h2 className="text-lg font-semibold tracking-tight">{editingId ? "Edit article" : "New article"}</h2>
+            <button type="button" onClick={cancelForm} aria-label="Close" className="text-muted-foreground hover:text-foreground">
+              <X className="size-5" />
+            </button>
+          </div>
 
-              <div className='grid sm:grid-cols-3 gap-4'>
-                <div className='space-y-1'>
-                  <label className='text-sm font-medium'>Category</label>
-                  <Select
-                    value={form.category}
-                    onValueChange={(v) =>
-                      setForm((f) => ({ ...f, category: v }))
-                    }>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value='news'>News</SelectItem>
-                      <SelectItem value='press-release'>
-                        Press Release
-                      </SelectItem>
-                      <SelectItem value='announcement'>Announcement</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+          <div className="mt-6 grid gap-6">
+            <Field label="Title" hint={`${form.title.length}/${MAX_TITLE}`} htmlFor="news-title">
+              <input
+                id="news-title"
+                value={form.title}
+                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value.slice(0, MAX_TITLE) }))}
+                placeholder="Article title"
+                maxLength={MAX_TITLE}
+                className={cn(fieldClass, "h-12 text-base font-medium")}
+              />
+            </Field>
 
-                <div className='flex flex-col'>
-                  <label className='text-sm font-medium'>Published Date</label>
-                  <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
-                    <PopoverTrigger>
+            <div className="grid gap-5 sm:grid-cols-3">
+              <Field label="Author" htmlFor="news-author">
+                <input
+                  id="news-author"
+                  value={form.author}
+                  onChange={(e) => setForm((f) => ({ ...f, author: e.target.value.slice(0, MAX_AUTHOR) }))}
+                  placeholder="e.g. Corporate Affairs"
+                  maxLength={MAX_AUTHOR}
+                  className={fieldClass}
+                />
+              </Field>
+              <Field label="Category">
+                <Select value={form.category} onValueChange={(v) => setForm((f) => ({ ...f, category: v ?? "news" }))}>
+                  <SelectTrigger className="h-10 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="news">News</SelectItem>
+                    <SelectItem value="press-release">Press release</SelectItem>
+                    <SelectItem value="announcement">Announcement</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Date shown">
+                <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
+                  <PopoverTrigger
+                    render={
                       <button
-                        type='button'
-                        className='inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-border bg-background text-sm font-normal hover:bg-muted transition-colors w-full  text-left'>
-                        <CalendarIcon className='h-4 w-4 text-muted-foreground shrink-0' />
-                        {form.publishedAt
-                          ? format(
-                              new Date(form.publishedAt + "T00:00:00"),
-                              "PPP",
-                            )
-                          : "Pick a date"}
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent className='w-auto p-0' align='start'>
-                      <Calendar
-                        mode='single'
-                        selected={
-                          form.publishedAt
-                            ? new Date(form.publishedAt + "T00:00:00")
-                            : undefined
-                        }
-                        onSelect={(d) => {
-                          setForm((f) => ({
-                            ...f,
-                            publishedAt: d
-                              ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-                              : f.publishedAt,
-                          }));
-                          setCalendarOpen(false);
-                        }}
-                        captionLayout='dropdown'
-                        startMonth={new Date(2000, 0)}
-                        endMonth={new Date(2100, 11)}
+                        type="button"
+                        className={cn(fieldClass, "inline-flex items-center gap-2 text-left hover:bg-foreground/[0.03]")}
                       />
-                    </PopoverContent>
-                  </Popover>
-                </div>
-
-                <div className='flex items-end pb-1 gap-4'>
-                  <label className='flex items-center gap-2 cursor-pointer select-none'>
-                    <input
-                      type='checkbox'
-                      className='h-4 w-4 accent-nfvcb-green'
-                      checked={form.featured}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, featured: e.target.checked }))
-                      }
+                    }
+                  >
+                    <CalendarIcon className="size-4 shrink-0 text-muted-foreground" />
+                    {form.publishedAt ? format(new Date(form.publishedAt + "T00:00:00"), "PPP") : "Pick a date"}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0" align="start">
+                    <Calendar
+                      mode="single"
+                      selected={form.publishedAt ? new Date(form.publishedAt + "T00:00:00") : undefined}
+                      onSelect={(d) => {
+                        setForm((f) => ({
+                          ...f,
+                          publishedAt: d
+                            ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+                            : f.publishedAt,
+                        }));
+                        setCalendarOpen(false);
+                      }}
+                      captionLayout="dropdown"
+                      startMonth={new Date(2000, 0)}
+                      endMonth={new Date(2100, 11)}
                     />
-                    <span className='text-sm font-medium'>
-                      Featured article
-                    </span>
-                  </label>
-                  <label className='flex items-center gap-2 cursor-pointer select-none'>
-                    <input
-                      type='checkbox'
-                      className='h-4 w-4 accent-nfvcb-green'
-                      checked={form.publish}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, publish: e.target.checked }))
-                      }
-                    />
-                    <span className='text-sm font-medium'>Publish</span>
-                  </label>
+                  </PopoverContent>
+                </Popover>
+              </Field>
+            </div>
+
+            <div className="grid gap-3">
+              <p className="text-sm font-medium">Cover image</p>
+              {imagePreview && !(clearExistingImage && !imageFile) && (
+                <div className="relative aspect-[16/7] w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-surface">
+                  <Image src={imagePreview} alt="Cover preview" fill unoptimized className="object-cover" />
+                  <button
+                    type="button"
+                    onClick={removeImage}
+                    className="absolute right-3 top-3 rounded-full bg-background/85 px-3 py-1 text-xs font-medium hover:bg-destructive hover:text-white"
+                  >
+                    Remove
+                  </button>
                 </div>
-              </div>
-
-              <div className='space-y-2'>
-                <label className='text-sm font-medium'>Cover Image</label>
-                <p className='text-xs text-muted-foreground'>
-                  Automatically compressed to ≤{MAX_IMAGE_KB} KB and converted
-                  to WebP.
-                </p>
-
-                {(imagePreview || existingImageId) && !clearExistingImage && (
-                  <div className='relative w-full max-h-52 overflow-hidden rounded-md border bg-muted'>
-                    <Image
-                      src={imagePreview ?? ""}
-                      alt='Cover preview'
-                      fill
-                      unoptimized
-                      className='object-cover'
-                    />
-                    <button
-                      type='button'
-                      onClick={removeImage}
-                      className='absolute top-2 right-2 bg-background/80 rounded-full p-0.5 hover:bg-destructive hover:text-white transition-colors'
-                      title='Remove image'>
-                      <XCircle className='h-5 w-5' />
-                    </button>
-                  </div>
-                )}
-
-                <div className='flex items-center gap-2'>
-                  <input
-                    ref={fileInputRef}
-                    type='file'
-                    accept='image/*'
-                    className='hidden'
-                    onChange={handleImageChange}
-                    id='cover-image-input'
-                  />
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={imageCompressing}
-                    onClick={() => fileInputRef.current?.click()}>
-                    {imageCompressing ? (
-                      <>
-                        <Loader2 className='h-4 w-4 mr-1.5 animate-spin' />
-                        Compressing…
-                      </>
-                    ) : (
-                      <>
-                        <ImagePlus className='h-4 w-4 mr-1.5' />
-                        {imagePreview ? "Change Image" : "Select Image"}
-                      </>
-                    )}
-                  </Button>
-                  {imageFile && (
-                    <span className='text-xs text-muted-foreground'>
-                      {imageFile.name} ({(imageFile.size / 1024).toFixed(1)} KB)
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className='space-y-1'>
-                <label className='text-sm font-medium'>
-                  Body <span className='text-destructive'>*</span>
-                </label>
-                <div className='border rounded-md overflow-hidden focus-within:ring-1 focus-within:ring-ring'>
-                  <EditorToolbar editor={editor} />
-                  <EditorContent editor={editor} />
-                </div>
-                <p className='text-xs text-muted-foreground'>
-                  Supports bold, italic, headings, lists, links, and more via
-                  the toolbar.
-                </p>
-              </div>
-
-              {error && (
-                <p className='text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-md'>
-                  {error}
-                </p>
               )}
-              {success && (
-                <p className='text-sm text-nfvcb-green bg-nfvcb-green/10 px-3 py-2 rounded-md flex items-center gap-1.5'>
-                  <Check className='h-4 w-4' /> {success}
-                </p>
-              )}
-
-              <div className='flex gap-2 pt-1'>
-                <Button
-                  type='submit'
-                  disabled={loading || imageCompressing}
-                  className='bg-nfvcb-green hover:bg-nfvcb-green/90'>
-                  {loading ? (
-                    <Loader2 className='h-4 w-4 animate-spin' />
-                  ) : editingId ? (
-                    "Save Changes"
-                  ) : (
-                    <>
-                      <Plus className='h-4 w-4 mr-1' /> Create Article
-                    </>
-                  )}
-                </Button>
-                <Button type='button' variant='outline' onClick={cancelForm}>
-                  <X className='h-4 w-4 mr-1' /> Cancel
-                </Button>
+              <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageChange} id="cover-image-input" />
+              <div className="flex flex-wrap items-center gap-3">
+                <KitButton variant="small" busy={imageCompressing} onClick={() => fileInputRef.current?.click()}>
+                  <ImagePlus className="size-3.5" />
+                  {imagePreview && !(clearExistingImage && !imageFile) ? "Change image" : "Add image"}
+                </KitButton>
+                <span className="text-xs text-muted-foreground">
+                  {imageFile
+                    ? `${imageFile.name} (${(imageFile.size / 1024).toFixed(0)} KB)`
+                    : `Wide images work best. Saved as WebP, under ${MAX_IMAGE_KB} KB.`}
+                </span>
               </div>
-            </form>
-          </CardContent>
-        </Card>
+            </div>
+
+            <div className="grid gap-2">
+              <p className="text-sm font-medium">Article</p>
+              <div className="overflow-hidden rounded-xl border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
+                <EditorToolbar editor={editor} />
+                <EditorContent editor={editor} />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-x-8 gap-y-3">
+              <PublishSwitch
+                published={form.publish}
+                onChange={(v) => setForm((f) => ({ ...f, publish: v }))}
+                label="Publish on the website"
+              />
+              <PublishSwitch
+                published={form.featured}
+                onChange={(v) => setForm((f) => ({ ...f, featured: v }))}
+                label="Feature at the top of the newsroom"
+              />
+            </div>
+
+            {error && <Notice tone="danger">{error}</Notice>}
+
+            <div className="flex gap-2">
+              <KitButton type="submit" busy={loading} disabled={imageCompressing}>
+                {editingId ? "Save changes" : form.publish ? "Publish article" : "Save draft"}
+              </KitButton>
+              <KitButton variant="ghost" onClick={cancelForm}>
+                Cancel
+              </KitButton>
+            </div>
+          </div>
+        </form>
       )}
 
-      <div className='space-y-3'>
-        <h2 className='font-semibold text-sm uppercase tracking-wider text-muted-foreground'>
-          All Articles ({items?.length ?? "…"})
-        </h2>
-
-        {items === undefined && (
-          <div className='py-10 flex justify-center'>
-            <Loader2 className='h-6 w-6 animate-spin text-muted-foreground' />
+      {items === undefined ? (
+        <Loading />
+      ) : items.length === 0 ? (
+        !showForm && <Empty title="No articles yet" action={<KitButton onClick={startCreate}>New article</KitButton>} />
+      ) : (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="tablist" aria-label="Filter articles" className="flex gap-1 rounded-full border border-border p-1">
+              {(
+                [
+                  ["all", `All ${items.length}`],
+                  ["live", `Live ${items.filter((i) => i.publish).length}`],
+                  ["drafts", `Drafts ${items.filter((i) => !i.publish).length}`],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  role="tab"
+                  aria-selected={filter === value}
+                  onClick={() => setFilter(value)}
+                  className={cn(
+                    "h-8 rounded-full px-3.5 text-sm transition-colors",
+                    filter === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="relative min-w-56 flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search articles"
+                aria-label="Search articles"
+                className={cn(fieldClass, "h-10 rounded-full pl-9")}
+              />
+            </div>
           </div>
-        )}
 
-        {items?.map((item) => (
-          <Card
-            key={item._id}
-            className={editingId === item._id ? "border-nfvcb-green" : ""}>
-            <CardContent className='flex items-start gap-4 py-4'>
-              {item.coverImageUrl && (
-                <Image
-                  src={item.coverImageUrl}
-                  alt=''
-                  width={56}
-                  height={56}
-                  unoptimized
-                  className='w-14 h-14 rounded object-cover shrink-0 border'
-                />
-              )}
-              <div className='flex-1 min-w-0'>
-                <div className='flex items-center gap-2 flex-wrap'>
-                  <span className='font-medium text-sm line-clamp-1'>
+          <ul className="divide-y divide-border border-y border-border">
+            {visible?.map((item) => (
+              <li key={item._id} className={cn("flex items-start gap-4 py-4", editingId === item._id && "opacity-50")}>
+                <div className="relative hidden aspect-[4/3] w-20 shrink-0 overflow-hidden rounded-lg border border-border bg-surface sm:block">
+                  {item.coverImageUrl && <Image src={item.coverImageUrl} alt="" fill unoptimized className="object-cover" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <button type="button" onClick={() => startEdit(item)} className="text-left font-medium hover:text-primary">
                     {item.title}
-                  </span>
-                  {item.featured && (
-                    <Badge className='text-[10px] bg-amber-500/10 text-amber-600 border-amber-500/20'>
-                      Featured
-                    </Badge>
-                  )}
-                  {item.publish ? (
-                    <Badge className='text-[10px] bg-nfvcb-green/10 text-nfvcb-green border-nfvcb-green/20'>
-                      Published
-                    </Badge>
-                  ) : (
-                    <Badge variant='outline' className='text-[10px] text-muted-foreground'>
-                      Not Published
-                    </Badge>
-                  )}
-                  {item.category && (
-                    <Badge variant='outline' className='text-[10px]'>
-                      {item.category}
-                    </Badge>
+                  </button>
+                  <p className="mt-0.5 line-clamp-1 text-sm text-muted-foreground">{item.excerpt}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <PublishedPill published={!!item.publish} />
+                    {item.featured && <Pill tone="warn">Featured</Pill>}
+                    {item.category && <span>{categoryLabel[item.category] ?? item.category}</span>}
+                    <span>
+                      {item.publishedAt ? format(new Date(item.publishedAt + "T00:00:00"), "d MMM yyyy") : "No date"}
+                      {item.author && ` · ${item.author}`}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                  <KitButton variant="small" busy={togglingId === item._id} onClick={() => handleTogglePublish(item)}>
+                    {item.publish ? "Unpublish" : "Publish"}
+                  </KitButton>
+                  <KitButton variant="small" onClick={() => startEdit(item)} aria-label={`Edit ${item.title}`}>
+                    <Pencil className="size-3.5" />
+                  </KitButton>
+                  {admin.isSuperAdmin && (
+                    <KitButton
+                      variant="small"
+                      className="text-destructive"
+                      busy={deletingId === item._id}
+                      onClick={() => handleDelete(item._id)}
+                      aria-label={`Delete ${item.title}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </KitButton>
                   )}
                 </div>
-                <p className='text-xs text-muted-foreground mt-0.5 line-clamp-1'>
-                  {item.excerpt}
-                </p>
-                <p className='text-[11px] text-muted-foreground mt-0.5'>
-                  {item.author && <>by {item.author} · </>}
-                  {item.publishedAt
-                    ? format(new Date(item.publishedAt + "T00:00:00"), "PPP")
-                    : "No publish date"}
-                </p>
-              </div>
-              <div className='flex gap-1 shrink-0'>
-                <Button
-                  size='icon'
-                  variant='ghost'
-                  className={
-                    item.publish
-                      ? "h-8 w-8 text-nfvcb-green hover:text-nfvcb-green"
-                      : "h-8 w-8 text-muted-foreground"
-                  }
-                  onClick={() => handleTogglePublish(item)}
-                  disabled={togglingId === item._id}
-                  title={item.publish ? "Unpublish article" : "Publish article"}>
-                  {togglingId === item._id ? (
-                    <Loader2 className='h-4 w-4 animate-spin' />
-                  ) : item.publish ? (
-                    <Eye className='h-4 w-4' />
-                  ) : (
-                    <EyeOff className='h-4 w-4' />
-                  )}
-                </Button>
-                <Button
-                  size='icon'
-                  variant='ghost'
-                  className='h-8 w-8'
-                  onClick={() => startEdit(item)}
-                  title='Edit article'>
-                  <Pencil className='h-4 w-4' />
-                </Button>
-                <Button
-                  size='icon'
-                  variant='ghost'
-                  className='h-8 w-8 text-destructive hover:text-destructive'
-                  onClick={() => handleDelete(item._id)}
-                  disabled={deletingId === item._id}
-                  title='Delete article'>
-                  {deletingId === item._id ? (
-                    <Loader2 className='h-4 w-4 animate-spin' />
-                  ) : (
-                    <Trash2 className='h-4 w-4' />
-                  )}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-
-        {items?.length === 0 && (
-          <p className='text-sm text-muted-foreground text-center py-10'>
-            No articles yet. Click &quot;New Article&quot; to create one.
-          </p>
-        )}
-      </div>
+              </li>
+            ))}
+          </ul>
+          {visible?.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">No articles match.</p>}
+        </section>
+      )}
     </div>
   );
 }

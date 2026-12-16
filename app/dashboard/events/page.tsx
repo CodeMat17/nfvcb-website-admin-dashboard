@@ -1,108 +1,92 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, CalendarDays, ChevronRight, Loader2, MapPin, Plus } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { api } from "@/convex/_generated/api";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { Id } from "@/convex/_generated/dataModel";
 import { EventForm } from "@/components/events/event-form";
 import { formatDay } from "@/components/events/shared";
+import { Button, Empty, Loading, Notice, PageHeader, Pill, PublishedPill, errorText } from "@/components/admin/kit";
 
 export default function EventsPage() {
   const events = useQuery(api.events.adminList);
+  const setPublished = useMutation(api.events.setPublished);
   const router = useRouter();
   const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState<Id<"events"> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle(id: Id<"events">, published: boolean) {
+    setBusyId(id);
+    setError(null);
+    try {
+      await setPublished({ id, published });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-12 space-y-8">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Link href="/dashboard">
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <ArrowLeft className="h-4 w-4" />
+    <div className="space-y-10">
+      <PageHeader
+        label="Content"
+        title="Events"
+        lead="Event pages with guests, sponsors, programme and live updates."
+        actions={
+          !creating && (
+            <Button onClick={() => setCreating(true)}>
+              <Plus className="size-4" /> New event
             </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">Events</h1>
-            <p className="text-muted-foreground text-sm mt-0.5">
-              Event pages with guests, programme and live updates.
-            </p>
-          </div>
-        </div>
-        {!creating && (
-          <Button onClick={() => setCreating(true)} className="bg-nfvcb-green hover:bg-nfvcb-green/90 shrink-0">
-            <Plus className="h-4 w-4 mr-1.5" /> New event
-          </Button>
-        )}
-      </div>
+          )
+        }
+      />
+
+      {error && <Notice tone="danger">{error}</Notice>}
 
       {creating && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">New event</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <EventForm
-              onSaved={(id) => router.push(`/dashboard/events/${id}`)}
-              onCancel={() => setCreating(false)}
-            />
-          </CardContent>
-        </Card>
+        <div className="rounded-2xl border border-border p-6 sm:p-8">
+          <h2 className="mb-6 text-lg font-semibold tracking-tight">New event</h2>
+          <EventForm onSaved={(id) => router.push(`/dashboard/events/${id}`)} onCancel={() => setCreating(false)} />
+        </div>
       )}
 
-      <div className="space-y-3">
-        {events === undefined && (
-          <div className="py-10 flex justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        )}
-        {events?.length === 0 && !creating && (
-          <p className="text-sm text-muted-foreground text-center py-10">
-            No events yet. Click &quot;New event&quot; to create one.
-          </p>
-        )}
-        {events?.map((e) => (
-          <Link key={e._id} href={`/dashboard/events/${e._id}`} className="block">
-            <Card className="hover:border-nfvcb-green transition-colors">
-              <CardContent className="flex items-center gap-4 py-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p className="font-semibold">{e.title}</p>
-                    <span
-                      className={
-                        "text-[10px] font-medium px-1.5 py-0.5 rounded " +
-                        (e.published ? "text-nfvcb-green bg-nfvcb-green/10" : "text-muted-foreground bg-muted")
-                      }
-                    >
-                      {e.published ? "Published" : "Draft"}
-                    </span>
-                    {e.featured && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded text-amber-700 bg-amber-500/10">
-                        On homepage
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1">
-                    <span className="flex items-center gap-1">
-                      <CalendarDays className="h-3.5 w-3.5" />
-                      {formatDay(e.startDate)}
-                      {e.endDate !== e.startDate && ` – ${formatDay(e.endDate)}`}
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" />
-                      {e.venue}
-                    </span>
-                  </p>
-                </div>
-                <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-              </CardContent>
-            </Card>
-          </Link>
-        ))}
-      </div>
+      {events === undefined ? (
+        <Loading />
+      ) : events.length === 0 ? (
+        !creating && <Empty title="No events yet" action={<Button onClick={() => setCreating(true)}>New event</Button>} />
+      ) : (
+        <ul className="divide-y divide-border border-y border-border">
+          {events.map((e) => (
+            <li key={e._id} className="flex flex-wrap items-center gap-4 py-4 sm:flex-nowrap">
+              <Link href={`/dashboard/events/${e._id}`} className="group min-w-0 flex-1">
+                <p className="truncate font-medium group-hover:text-primary">{e.title}</p>
+                <p className="truncate text-sm text-muted-foreground">
+                  {formatDay(e.startDate)}
+                  {e.endDate !== e.startDate && ` – ${formatDay(e.endDate)}`} · {e.venue}
+                </p>
+              </Link>
+              {e.featured && <Pill tone="warn">On homepage</Pill>}
+              <PublishedPill published={e.published} />
+              <div className="flex shrink-0 gap-1">
+                <Button variant="small" busy={busyId === e._id} onClick={() => toggle(e._id, !e.published)}>
+                  {e.published ? "Hide" : "Publish"}
+                </Button>
+                <Link
+                  href={`/dashboard/events/${e._id}`}
+                  className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium hover:bg-foreground/[0.05]"
+                >
+                  Edit <ArrowRight className="size-3.5" />
+                </Link>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

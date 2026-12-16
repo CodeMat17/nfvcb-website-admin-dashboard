@@ -3,6 +3,8 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import { profileEntry } from "./schema";
 import { deleteProfileImage, mediaFields } from "./lib/media";
 import { notifySite } from "./lib/site";
+import { requireEditor } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
 
 const MAX_SHORT = 200;
 const MAX_LONG = 5000;
@@ -75,11 +77,39 @@ export const get = query({
   args: {},
   handler: async (ctx) => {
     const ed = await ctx.db.query("executiveDirector").first();
+    if (!ed || ed.published === false) return null;
+    return {
+      ...ed,
+      imageUrl: ed.imageUrl ?? (ed.imageId ? await ctx.storage.getUrl(ed.imageId) : null),
+    };
+  },
+});
+
+/** Dashboard: the profile whether or not it is published. */
+export const getForEditor = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireEditor(ctx);
+    const ed = await ctx.db.query("executiveDirector").first();
     if (!ed) return null;
     return {
       ...ed,
       imageUrl: ed.imageUrl ?? (ed.imageId ? await ctx.storage.getUrl(ed.imageId) : null),
     };
+  },
+});
+
+/** Shows or hides the profile on the public site. */
+export const setPublished = mutation({
+  args: { published: v.boolean() },
+  handler: async (ctx, { published }) => {
+    await notifySite(ctx, "executiveDirector");
+    const admin = await requireEditor(ctx);
+    const ed = await ctx.db.query("executiveDirector").first();
+    if (!ed) throw new Error("Save the profile first.");
+    if ((ed.published ?? true) === published) return;
+    await ctx.db.patch(ed._id, { published });
+    await auditContent(ctx, admin, published ? "publish" : "unpublish", "executiveDirector", { id: ed._id, label: ed.name });
   },
 });
 
@@ -92,8 +122,7 @@ export const save = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "executiveDirector");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const doc = {
       name: required(args.name, MAX_SHORT, "Name"),
@@ -135,10 +164,14 @@ export const save = mutation({
     }
 
     if (existing) {
-      await ctx.db.replace(existing._id, { ...doc, ...image });
+      await ctx.db.replace(existing._id, { ...doc, ...image, published: existing.published });
+      const { published: _p, ...before } = existing;
+      await auditContent(ctx, admin, "update", "executiveDirector", { id: existing._id, label: doc.name }, diff(before, { ...doc, ...image }));
       return existing._id;
     }
-    return await ctx.db.insert("executiveDirector", { ...doc, ...image });
+    const id = await ctx.db.insert("executiveDirector", { ...doc, ...image, published: true });
+    await auditContent(ctx, admin, "create", "executiveDirector", { id, label: doc.name });
+    return id;
   },
 });
 

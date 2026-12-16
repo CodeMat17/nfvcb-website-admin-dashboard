@@ -10,6 +10,8 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { deleteMediaLater, mediaFields, publicIdsInHtml } from "./lib/media";
 import { notifySite } from "./lib/site";
+import { requireEditor, requireSuperAdmin } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
 
 const MAX_TITLE = 200;
 const MAX_AUTHOR = 100;
@@ -171,8 +173,7 @@ export const allSlugs = query({
 export const listAll = query({
   args: {},
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    await requireEditor(ctx);
 
     const rows = await ctx.db.query("news").order("desc").collect();
     return await Promise.all(rows.map((row) => toSummary(ctx, row)));
@@ -196,8 +197,7 @@ export const getBySlug = query({
 export const getById = query({
   args: { id: v.id("news") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    await requireEditor(ctx);
 
     const row = await ctx.db.get(args.id);
     if (!row) return null;
@@ -219,8 +219,7 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "news");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     validateFields({
       title: args.title,
@@ -255,6 +254,8 @@ export const create = mutation({
       publish: args.publish ?? false,
     });
     await writeBody(ctx, newsId, args.body);
+    await auditContent(ctx, admin, "create", "news", { id: newsId, label: args.title.trim() });
+    if (args.publish) await auditContent(ctx, admin, "publish", "news", { id: newsId, label: args.title.trim() });
     return newsId;
   },
 });
@@ -274,8 +275,7 @@ export const update = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "news");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const { id, clearCoverImage, body, coverImagePublicId, ...fields } = args;
 
@@ -318,6 +318,7 @@ export const update = mutation({
       patch.title = fields.title.trim();
     }
 
+    const oldBody = body !== undefined ? ((await getBodyDoc(ctx, id))?.body ?? existing.body ?? "") : undefined;
     if (body !== undefined) {
       patch.excerpt = toExcerpt(body);
       patch.body = undefined; // drop any legacy inline copy
@@ -329,6 +330,15 @@ export const update = mutation({
     }
 
     await ctx.db.patch(id, patch);
+
+    const updated = (await ctx.db.get(id))!;
+    const { publish: wasPublished, ...beforeRest } = existing;
+    const { publish: isPublished, ...afterRest } = updated;
+    const changes = diff({ ...beforeRest, excerpt: undefined, body: oldBody }, { ...afterRest, excerpt: undefined, body });
+    const record = { id, label: updated.title };
+    await auditContent(ctx, admin, "update", "news", record, changes);
+    if (!!wasPublished !== !!isPublished)
+      await auditContent(ctx, admin, isPublished ? "publish" : "unpublish", "news", record);
   },
 });
 
@@ -336,13 +346,14 @@ export const togglePublish = mutation({
   args: { id: v.id("news"), publish: v.boolean() },
   handler: async (ctx, args) => {
     await notifySite(ctx, "news");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("News article not found.");
 
     await ctx.db.patch(args.id, { publish: args.publish });
+    if (!!existing.publish !== args.publish)
+      await auditContent(ctx, admin, args.publish ? "publish" : "unpublish", "news", { id: args.id, label: existing.title });
   },
 });
 
@@ -350,8 +361,7 @@ export const remove = mutation({
   args: { id: v.id("news") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "news");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireSuperAdmin(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("News article not found.");
@@ -362,6 +372,7 @@ export const remove = mutation({
       await ctx.db.delete(bodyDoc._id);
     }
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "news", { id: args.id, label: existing.title });
   },
 });
 

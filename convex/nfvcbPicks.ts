@@ -3,6 +3,8 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import type { Doc, Id } from "./_generated/dataModel";
 import { deleteMediaLater, mediaFields } from "./lib/media";
 import { notifySite } from "./lib/site";
+import { requireEditor, requireSuperAdmin } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
 
 // ─── NFVCB Pick ──────────────────────────────────────────────────────────────
 // One recommended film per monthly approved-movies batch. The pick stores only
@@ -43,7 +45,10 @@ export async function removePick(ctx: MutationCtx, pick: Doc<"nfvcbPicks">) {
 /** The pick for one batch, for the dashboard (published or not). */
 export const getForPost = query({
   args: { postId: v.id("approvedMovies") },
-  handler: async (ctx, args) => await pickForPost(ctx, args.postId),
+  handler: async (ctx, args) => {
+    await requireEditor(ctx);
+    return await pickForPost(ctx, args.postId);
+  },
 });
 
 /**
@@ -55,6 +60,7 @@ export const current = query({
   handler: async (ctx) => {
     const posts = await ctx.db.query("approvedMovies").order("desc").take(24);
     for (const post of posts) {
+      if (post.published === false) continue;
       const pick = await pickForPost(ctx, post._id);
       if (!pick?.published) continue;
       const film = await ctx.db.get(pick.itemId);
@@ -96,8 +102,7 @@ export const save = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "nfvcbPicks");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const item = await ctx.db.get(args.itemId);
     if (!item || item.postId !== args.postId) {
@@ -125,9 +130,17 @@ export const save = mutation({
         await deleteMediaLater(ctx, [existing.posterPublicId]);
       }
       await ctx.db.patch(existing._id, fields);
+      const record = { id: existing._id, label: item.title };
+      const { published: was, ...before } = existing;
+      const { published: now, ...after } = { ...existing, ...fields };
+      await auditContent(ctx, admin, "update", "nfvcbPicks", record, diff(before, after));
+      if (was !== now) await auditContent(ctx, admin, now ? "publish" : "unpublish", "nfvcbPicks", record);
       return existing._id;
     }
-    return await ctx.db.insert("nfvcbPicks", { postId: args.postId, ...fields });
+    const id = await ctx.db.insert("nfvcbPicks", { postId: args.postId, ...fields });
+    await auditContent(ctx, admin, "create", "nfvcbPicks", { id, label: item.title });
+    if (args.published) await auditContent(ctx, admin, "publish", "nfvcbPicks", { id, label: item.title });
+    return id;
   },
 });
 
@@ -135,10 +148,12 @@ export const remove = mutation({
   args: { postId: v.id("approvedMovies") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "nfvcbPicks");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireSuperAdmin(ctx);
 
     const pick = await pickForPost(ctx, args.postId);
-    if (pick) await removePick(ctx, pick);
+    if (!pick) return;
+    const film = await ctx.db.get(pick.itemId);
+    await removePick(ctx, pick);
+    await auditContent(ctx, admin, "delete", "nfvcbPicks", { id: pick._id, label: film?.title ?? "NFVCB Pick" });
   },
 });

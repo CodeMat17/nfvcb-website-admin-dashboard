@@ -12,7 +12,22 @@ export type SiteTag =
   | "events"
   | "managementStaff"
   | "leadership"
-  | "executiveDirector";
+  | "executiveDirector"
+  | "associations"
+  | "zones"
+  | "faq"
+  | "licensing"
+  | "classificationFees"
+  | "forms"
+  | "serviceCharter"
+  | "actionPlan"
+  | "policy"
+  | "about"
+  | "enforcement"
+  | "departments"
+  | "classificationGuide"
+  | "contact"
+  | "paymentGuide";
 
 /**
  * Tells the public site to rebuild pages that show these tags. Scheduling is

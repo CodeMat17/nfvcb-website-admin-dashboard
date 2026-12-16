@@ -1,0 +1,21 @@
+/* One-off import of the public site's departments and classification guidance (phase d).
+ * Generated from nfvcb2/lib/data on 2026-12-16. Run once:
+ *   npx convex run seedPhaseD:run
+ * It only fills empty tables, so running it again does nothing. Delete this
+ * file once the data is in. */
+import { internalMutation } from "./_generated/server";
+
+const data = {"departments":{"items":[{"name":"Executive Director's Office","icon":"Crown","summary":"Provides strategic direction, policy leadership and oversight of every arm of the Board.","linkLabel":"The Executive Director","linkHref":"/about/management/executive-director"},{"name":"Administration Department","icon":"Settings","summary":"Human resources, general services, welfare and the internal machinery that keeps the Board running."},{"name":"Film Censorship & Classification Department","icon":"Clapperboard","summary":"Reviews, censors and classifies every film, video work, music video, skit and video game submitted to the Board.","linkLabel":"Ratings & fees","linkHref":"/classification"},{"name":"Licensing & Documentation Department","icon":"ClipboardList","summary":"Issues and renews distributor, exhibitor and premises licences, and keeps the national register of outlets.","linkLabel":"Licence categories","linkHref":"/services/licensing"},{"name":"Operations Department","icon":"Map","summary":"Field monitoring, compliance enforcement and coordination of zonal offices and state centres.","linkLabel":"Law enforcement","linkHref":"/law-enforcement"},{"name":"Planning, Research & Statistics Department","icon":"BarChart3","summary":"Industry data, research, corporate planning and the statistical base for regulatory decisions."},{"name":"Service Innovation Department","icon":"Lightbulb","summary":"Digital transformation, service delivery reform and the modernisation of Board processes."},{"name":"Legal Department","icon":"Scale","summary":"Legal advisory, prosecution of infringements, regulations drafting and statutory interpretation.","linkLabel":"Infringements","linkHref":"/law-enforcement"},{"name":"Accounts Department","icon":"Briefcase","summary":"Revenue, budgeting, financial reporting and stewardship of public funds."},{"name":"Corporate Affairs Department","icon":"Megaphone","summary":"Public communication, media relations, stakeholder engagement and consumer education.","linkLabel":"News","linkHref":"/news"}]},"classificationGuide":{"ratings":[{"code":"G","desc":"Suitable for all audiences. Content contains nothing that would harm or disturb any age group, including young children."},{"code":"PG","desc":"General viewing, but some scenes may be unsuitable for young children. Parents are advised to watch with younger children."},{"code":"12","desc":"Suitable only for persons of 12 years and over. Not to be supplied to any person below that age."},{"code":"12A","desc":"Suitable for 12 years and above, but younger children may watch when accompanied by a responsible adult who has deemed the content appropriate."},{"code":"15","desc":"Suitable only for persons of 15 years and over. Content may include stronger language, themes, or references not appropriate for younger audiences."},{"code":"18","desc":"Suitable only for adults aged 18 and over. Content may include adult themes, strong language, nudity, or violence."},{"code":"RE","desc":"Content is restricted to specific controlled exhibition settings only, such as licensed adult venues. Not for general public distribution."}],"onlineLetter":["Title, genre, running time and synopsis","Major cast and crew list","Copyright authorisation","Names of the producer and director","Name of the producer or production company to appear on the certificate","Guild or association the producer and/or director are affiliated to"]}};
+
+export const run = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const done: string[] = [];
+    for (const table of ["departments", "classificationGuide"] as const) {
+      if (await ctx.db.query(table).first()) continue;
+      await ctx.db.insert(table, data[table] as never);
+      done.push(table);
+    }
+    return done.length ? `Imported: ${done.join(", ")}.` : "Nothing to import; the tables already have data.";
+  },
+});

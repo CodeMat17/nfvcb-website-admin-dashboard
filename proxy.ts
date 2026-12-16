@@ -1,39 +1,21 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import { getSessionCookie } from "better-auth/cookies";
 
-const isPublicRoute = createRouteMatcher([
-  "/",
-  "/sign-in(.*)",
-  "/sign-up(.*)",
-]);
-
-const isAdminRoute = createRouteMatcher(["/dashboard/(.*)"]);
-
-
-export default clerkMiddleware(async (auth, req: NextRequest) => {
-  if (isPublicRoute(req)) return NextResponse.next();
-
-  const { userId, redirectToSignIn, sessionClaims } = await auth();
-  if (!userId) return redirectToSignIn({ returnBackUrl: req.url });
-
-  if (isAdminRoute(req)) {
-    const role = (sessionClaims?.metadata as { role?: string } | undefined)
-      ?.role;
-    if (role !== "admin") {
-      return NextResponse.redirect(new URL("/dashboard", req.url));
-    }
+/**
+ * A quick redirect for visitors with no session cookie at all. It is not the
+ * security check: every Convex function verifies the session and the person's
+ * role itself, and the dashboard layout follows what Convex says.
+ */
+export function proxy(request: NextRequest) {
+  if (!getSessionCookie(request)) {
+    const url = new URL("/sign-in", request.url);
+    const next = request.nextUrl.pathname + request.nextUrl.search;
+    if (next !== "/dashboard") url.searchParams.set("next", next);
+    return NextResponse.redirect(url);
   }
-
   return NextResponse.next();
-});
+}
 
 export const config = {
-  matcher: [
-    // Skip Next.js internals and all static files, unless found in search params
-    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
-    // Always run for API routes
-    "/(api|trpc)(.*)",
-    // Always run for Clerk-specific frontend API routes
-    "/__clerk/(.*)",
-  ],
+  matcher: ["/dashboard", "/dashboard/:path*"],
 };

@@ -30,7 +30,7 @@ export function MonthYearPicker({
       <PopoverTrigger
         type="button"
         className={cn(
-          "inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-input bg-background text-sm font-normal hover:bg-muted transition-colors w-full text-left",
+          "inline-flex items-center gap-2 h-10 px-3 rounded-lg border border-input bg-background text-sm font-normal hover:bg-muted transition-colors w-full text-left",
           !value && "text-muted-foreground",
           className
         )}

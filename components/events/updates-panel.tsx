@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { Field, ImagePickerField, Notice, errorMessage, textareaClass, useImagePicker } from "./shared";
+import { useAdmin } from "@/components/admin/admin-context";
 
 export function UpdatesPanel({
   eventId,
@@ -20,6 +21,7 @@ export function UpdatesPanel({
 }) {
   const save = useMutation(api.events.saveUpdate);
   const remove = useMutation(api.events.removeUpdate);
+  const { isSuperAdmin } = useAdmin();
   const [editing, setEditing] = useState<Doc<"eventUpdates"> | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -156,27 +158,29 @@ export function UpdatesPanel({
               >
                 <Pencil className="h-4 w-4" />
               </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                className="h-8 w-8 text-destructive hover:text-destructive"
-                disabled={busyId === u._id}
-                title="Delete"
-                onClick={async () => {
-                  if (!window.confirm("Delete this update?")) return;
-                  setBusyId(u._id);
-                  try {
-                    await remove({ id: u._id });
-                    if (editing?._id === u._id) clearForm();
-                  } catch (err) {
-                    setError(errorMessage(err));
-                  } finally {
-                    setBusyId(null);
-                  }
-                }}
-              >
-                {busyId === u._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-              </Button>
+              {isSuperAdmin && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8 text-destructive hover:text-destructive"
+                  disabled={busyId === u._id}
+                  title="Delete"
+                  onClick={async () => {
+                    if (!window.confirm("Delete this update?")) return;
+                    setBusyId(u._id);
+                    try {
+                      await remove({ id: u._id });
+                      if (editing?._id === u._id) clearForm();
+                    } catch (err) {
+                      setError(errorMessage(err));
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  {busyId === u._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>

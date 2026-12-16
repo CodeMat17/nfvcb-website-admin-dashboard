@@ -9,6 +9,10 @@ import {
 import type { Doc, Id } from "./_generated/dataModel";
 import { removePick } from "./nfvcbPicks";
 import { notifySite } from "./lib/site";
+import { requireEditor, requireSuperAdmin } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
+
+const isPublished = (post: Doc<"approvedMovies">) => post.published !== false;
 
 function toSlug(title: string): string {
   return title
@@ -78,10 +82,11 @@ async function withStats(ctx: QueryCtx, post: Doc<"approvedMovies">) {
 // ─── Queries ─────────────────────────────────────────────────────────────────
 
 // Posts newest first with film counts; reads no film rows once backfilled.
+// Public site: published batches only.
 export const listPosts = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const q = ctx.db.query("approvedMovies").order("desc");
+    const q = ctx.db.query("approvedMovies").order("desc").filter((f) => f.neq(f.field("published"), false));
     const posts =
       args.limit !== undefined
         ? await q.take(Math.max(1, Math.min(args.limit, 100)))
@@ -90,11 +95,21 @@ export const listPosts = query({
   },
 });
 
+// Dashboard: every batch, published or not.
+export const listPostsAll = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireEditor(ctx);
+    const posts = await ctx.db.query("approvedMovies").order("desc").collect();
+    return await Promise.all(posts.map((post) => withStats(ctx, post)));
+  },
+});
+
 export const allSlugs = query({
   args: {},
   handler: async (ctx) => {
     const posts = await ctx.db.query("approvedMovies").collect();
-    return posts.map((p) => p.slug);
+    return posts.filter(isPublished).map((p) => p.slug);
   },
 });
 
@@ -106,7 +121,7 @@ export const getPostWithItems = query({
       .query("approvedMovies")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique();
-    if (!post) return null;
+    if (!post || !isPublished(post)) return null;
     const items = await readItems(ctx, post._id);
     items.sort((a, b) => a.order - b.order);
     return { post, items };
@@ -125,7 +140,7 @@ export const featuredFilm = query({
       null;
     for (const item of featured) {
       const post = await ctx.db.get(item.postId);
-      if (!post) continue;
+      if (!post || !isPublished(post)) continue;
       if (
         !best ||
         post._creationTime > best.post._creationTime ||
@@ -165,12 +180,16 @@ export const featuredFilm = query({
 
 export const getPost = query({
   args: { id: v.id("approvedMovies") },
-  handler: async (ctx, args) => ctx.db.get(args.id),
+  handler: async (ctx, args) => {
+    await requireEditor(ctx);
+    return await ctx.db.get(args.id);
+  },
 });
 
 export const listItems = query({
   args: { postId: v.id("approvedMovies") },
   handler: async (ctx, args) => {
+    await requireEditor(ctx);
     const items = await ctx.db
       .query("approvedMovieItems")
       .withIndex("by_postId", (q) => q.eq("postId", args.postId))
@@ -234,7 +253,7 @@ export const listPostsWithMovies = query({
   args: {},
   handler: async (ctx) => {
     const posts = await ctx.db.query("approvedMovies").order("desc").collect();
-    return await Promise.all(posts.map((post) => postWithMovies(ctx, post)));
+    return await Promise.all(posts.filter(isPublished).map((post) => postWithMovies(ctx, post)));
   },
 });
 
@@ -245,7 +264,7 @@ export const getPostBySlugWithMovies = query({
       .query("approvedMovies")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique();
-    if (!post) return null;
+    if (!post || !isPublished(post)) return null;
     return await postWithMovies(ctx, post);
   },
 });
@@ -260,8 +279,7 @@ export const createPost = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const title = titleFromMonth(args.month);
     const slug = toSlug(title);
@@ -273,7 +291,7 @@ export const createPost = mutation({
       throw new Error(`An approved movies post for "${args.month}" already exists.`);
     }
 
-    return await ctx.db.insert("approvedMovies", {
+    const id = await ctx.db.insert("approvedMovies", {
       title,
       slug,
       month: args.month,
@@ -281,7 +299,10 @@ export const createPost = mutation({
       date: args.date,
       movieCount: 0,
       ratingCounts: [],
+      published: true,
     });
+    await auditContent(ctx, admin, "create", "approvedMovies", { id, label: args.month });
+    return id;
   },
 });
 
@@ -291,11 +312,11 @@ export const updatePost = mutation({
     month: v.optional(v.string()),
     author: v.optional(v.string()),
     date: v.optional(v.string()),
+    published: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const { id, ...fields } = args;
 
@@ -319,6 +340,13 @@ export const updatePost = mutation({
     }
 
     await ctx.db.patch(id, patch);
+    const updated = (await ctx.db.get(id))!;
+    const { published: was, ...before } = existing;
+    const { published: now, ...after } = updated;
+    const record = { id, label: updated.month };
+    await auditContent(ctx, admin, "update", "approvedMovies", record, diff(before, after));
+    if ((was ?? true) !== (now ?? true))
+      await auditContent(ctx, admin, now ?? true ? "publish" : "unpublish", "approvedMovies", record);
   },
 });
 
@@ -326,8 +354,7 @@ export const removePost = mutation({
   args: { id: v.id("approvedMovies") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireSuperAdmin(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Approved movies post not found.");
@@ -345,6 +372,7 @@ export const removePost = mutation({
     if (pick) await removePick(ctx, pick);
 
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "approvedMovies", { id: args.id, label: `${existing.month} (${items.length} films)` });
   },
 });
 
@@ -373,8 +401,7 @@ export const bulkImport = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
     if (args.movies.length === 0) throw new Error("No movies found to import.");
 
     const title = titleFromMonth(args.month);
@@ -396,6 +423,7 @@ export const bulkImport = mutation({
       author: args.author,
       date: args.date,
       ...computeStats(args.movies),
+      published: true,
     });
 
     await Promise.all(
@@ -404,6 +432,7 @@ export const bulkImport = mutation({
       )
     );
 
+    await auditContent(ctx, admin, "import", "approvedMovies", { id: postId, label: `${args.month} (${args.movies.length} films)` });
     return postId;
   },
 });
@@ -431,14 +460,14 @@ export const createItem = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const post = await ctx.db.get(args.postId);
     if (!post) throw new Error("Approved movies post not found.");
 
     const itemId = await ctx.db.insert("approvedMovieItems", { ...args });
     await refreshPostStats(ctx, args.postId);
+    await auditContent(ctx, admin, "create", "approvedMovieItems", { id: itemId, label: `${args.title} (${post.month})` });
     return itemId;
   },
 });
@@ -464,8 +493,7 @@ export const updateItem = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const { id, ...fields } = args;
     const existing = await ctx.db.get(id);
@@ -474,6 +502,8 @@ export const updateItem = mutation({
     if (fields.rating !== undefined && fields.rating !== existing.rating) {
       await refreshPostStats(ctx, existing.postId);
     }
+    const updated = (await ctx.db.get(id))!;
+    await auditContent(ctx, admin, "update", "approvedMovieItems", { id, label: updated.title }, diff(existing, updated));
   },
 });
 
@@ -481,8 +511,7 @@ export const removeItem = mutation({
   args: { id: v.id("approvedMovieItems") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "approvedMovies");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireSuperAdmin(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Approved movie item not found.");
@@ -495,6 +524,7 @@ export const removeItem = mutation({
       .withIndex("by_postId", (q) => q.eq("postId", existing.postId))
       .unique();
     if (pick?.itemId === args.id) await removePick(ctx, pick);
+    await auditContent(ctx, admin, "delete", "approvedMovieItems", { id: args.id, label: existing.title });
   },
 });
 

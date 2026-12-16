@@ -9,6 +9,7 @@ import type { Doc, Id } from "@/convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAdmin } from "@/components/admin/admin-context";
 import {
   Field,
   ImagePickerField,
@@ -19,7 +20,7 @@ import {
 } from "./shared";
 
 const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+  "h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const PLURAL: Record<string, string> = { Sponsor: "Sponsors", Partner: "Partners" };
 
@@ -33,6 +34,7 @@ export function SponsorsPanel({
   const save = useMutation(api.events.saveSponsor);
   const move = useMutation(api.events.moveSponsor);
   const remove = useMutation(api.events.removeSponsor);
+  const { isSuperAdmin } = useAdmin();
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Doc<"eventSponsors"> | null>(null);
@@ -263,18 +265,20 @@ export function SponsorsPanel({
                   <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => startEdit(s)} title="Edit">
                     <Pencil className="h-4 w-4" />
                   </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-8 w-8 text-destructive hover:text-destructive"
-                    disabled={busyId === s._id}
-                    onClick={() => {
-                      if (window.confirm(`Remove ${s.name}?`)) act(s._id, () => remove({ id: s._id }));
-                    }}
-                    title="Remove"
-                  >
-                    {busyId === s._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                  </Button>
+                  {isSuperAdmin && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-8 w-8 text-destructive hover:text-destructive"
+                      disabled={busyId === s._id}
+                      onClick={() => {
+                        if (window.confirm(`Remove ${s.name}?`)) act(s._id, () => remove({ id: s._id }));
+                      }}
+                      title="Remove"
+                    >
+                      {busyId === s._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

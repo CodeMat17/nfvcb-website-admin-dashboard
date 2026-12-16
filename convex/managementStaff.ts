@@ -1,7 +1,10 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { deleteProfileImage, mediaFields } from "./lib/media";
 import { notifySite } from "./lib/site";
+import { requireEditor, requireSuperAdmin } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
 
 const MAX_NAME = 150;
 const MAX_DESIGNATION = 200;
@@ -23,9 +26,7 @@ function sanitizeSeniority(value: number): number {
   return value;
 }
 
-export const list = query({
-  args: {},
-  handler: async (ctx) => {
+async function sortedStaff(ctx: QueryCtx) {
     const staff = await ctx.db.query("managementStaff").take(500);
     // Most senior first (seniority 1 before 2…). Unranked staff fall to the
     // bottom, with newest added first as a tiebreaker.
@@ -41,12 +42,27 @@ export const list = query({
         imageUrl: s.imageUrl ?? (s.imageId ? await ctx.storage.getUrl(s.imageId) : null),
       }))
     );
+}
+
+// Public site: published staff only.
+export const list = query({
+  args: {},
+  handler: async (ctx) => (await sortedStaff(ctx)).filter((s) => s.published !== false),
+});
+
+// Dashboard: everyone, published or not.
+export const listAll = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireEditor(ctx);
+    return await sortedStaff(ctx);
   },
 });
 
 export const getById = query({
   args: { id: v.id("managementStaff") },
   handler: async (ctx, args) => {
+    await requireEditor(ctx);
     const staff = await ctx.db.get(args.id);
     if (!staff) return null;
     return {
@@ -58,6 +74,7 @@ export const getById = query({
 
 export const create = mutation({
   args: {
+    published: v.optional(v.boolean()),
     name: v.string(),
     designation: v.string(),
     // Cloudinary public ID from an upload signed by cloudinary.signUpload.
@@ -67,8 +84,7 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "managementStaff");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const name = sanitizeField(args.name, MAX_NAME, "Name");
     const designation = sanitizeField(args.designation, MAX_DESIGNATION, "Designation");
@@ -76,7 +92,8 @@ export const create = mutation({
 
     const image = args.imagePublicId ? mediaFields(args.imagePublicId, "staff") : undefined;
 
-    return await ctx.db.insert("managementStaff", {
+    const id = await ctx.db.insert("managementStaff", {
+      published: args.published ?? true,
       name,
       designation,
       imageUrl: image?.url,
@@ -84,12 +101,16 @@ export const create = mutation({
       order: args.order,
       seniority,
     });
+    const created = (await ctx.db.get(id))!;
+    await auditContent(ctx, admin, "create", "managementStaff", { id, label: created.name });
+    return id;
   },
 });
 
 export const update = mutation({
   args: {
     id: v.id("managementStaff"),
+    published: v.optional(v.boolean()),
     name: v.optional(v.string()),
     designation: v.optional(v.string()),
     // Cloudinary public ID from an upload signed by cloudinary.signUpload.
@@ -99,14 +120,14 @@ export const update = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "managementStaff");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireEditor(ctx);
 
     const { id, ...fields } = args;
     const existing = await ctx.db.get(id);
     if (!existing) throw new Error("Staff member not found.");
 
     const patch: Record<string, unknown> = {};
+    if (fields.published !== undefined) patch.published = fields.published;
 
     if (fields.name !== undefined)
       patch.name = sanitizeField(fields.name, MAX_NAME, "Name");
@@ -126,6 +147,7 @@ export const update = mutation({
     }
 
     await ctx.db.patch(id, patch);
+    await auditUpdate(ctx, admin, existing, (await ctx.db.get(id))!);
   },
 });
 
@@ -133,12 +155,40 @@ export const remove = mutation({
   args: { id: v.id("managementStaff") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "managementStaff");
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) throw new Error("Not authenticated");
+    const admin = await requireSuperAdmin(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Staff member not found.");
     await deleteProfileImage(ctx, existing);
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "managementStaff", { id: args.id, label: existing.name });
   },
 });
+
+/** Shows or hides a record on the public site. */
+export const setPublished = mutation({
+  args: { id: v.id("managementStaff"), published: v.boolean() },
+  handler: async (ctx, { id, published }) => {
+    await notifySite(ctx, "managementStaff");
+    const admin = await requireEditor(ctx);
+    const existing = await ctx.db.get(id);
+    if (!existing) throw new Error("Not found.");
+    if ((existing.published ?? true) === published) return;
+    await ctx.db.patch(id, { published });
+    await auditContent(ctx, admin, published ? "publish" : "unpublish", "managementStaff", { id, label: existing.name });
+  },
+});
+
+async function auditUpdate(
+  ctx: MutationCtx,
+  admin: Doc<"admins">,
+  before: Doc<"managementStaff">,
+  after: Doc<"managementStaff">,
+) {
+  const { published: was, ...b } = before;
+  const { published: now, ...a } = after;
+  const record = { id: after._id, label: after.name };
+  await auditContent(ctx, admin, "update", "managementStaff", record, diff(b, a));
+  if ((was ?? true) !== (now ?? true))
+    await auditContent(ctx, admin, now ?? true ? "publish" : "unpublish", "managementStaff", record);
+}

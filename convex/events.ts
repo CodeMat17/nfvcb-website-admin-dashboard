@@ -3,6 +3,8 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import type { Doc, Id } from "./_generated/dataModel";
 import { deleteMediaLater, mediaFields } from "./lib/media";
 import { notifySite, scheduleEventDateRefresh } from "./lib/site";
+import { requireEditor, requireSuperAdmin } from "./lib/access";
+import { auditContent, diff } from "./lib/audit";
 
 // ─── Events ──────────────────────────────────────────────────────────────────
 // An event (e.g. PAO-NDCRC 2026) plus its guests, programme and live updates.
@@ -50,10 +52,6 @@ const imageArg = v.object({
   height: v.optional(v.number()),
 });
 
-async function requireAdmin(ctx: { auth: QueryCtx["auth"] }) {
-  const identity = await ctx.auth.getUserIdentity();
-  if (identity === null) throw new Error("Not authenticated");
-}
 
 /** Strips tags and trims; keeps line breaks for multi-line fields. */
 function clean(value: string | undefined, maxLen: number): string | undefined {
@@ -306,7 +304,7 @@ export const getBySlug = query({
 export const adminList = query({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
+    await requireEditor(ctx);
     return await ctx.db.query("events").withIndex("by_startDate").order("desc").take(100);
   },
 });
@@ -314,7 +312,7 @@ export const adminList = query({
 export const adminGet = query({
   args: { id: v.id("events") },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireEditor(ctx);
     const event = await ctx.db.get(args.id);
     if (!event) return null;
     return { event, ...(await children(ctx, event._id)) };
@@ -378,7 +376,7 @@ export const create = mutation({
   args: { ...eventFields, banner: v.optional(imageArg) },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     const { banner, ...rest } = args;
     const fields = cleanEvent(rest);
     await scheduleEventDateRefresh(ctx, fields);
@@ -388,7 +386,7 @@ export const create = mutation({
       throw new Error(`An event with the address "/events/${slug}" already exists.`);
     }
     const img = banner ? image(banner) : undefined;
-    return await ctx.db.insert("events", {
+    const id = await ctx.db.insert("events", {
       ...fields,
       slug,
       bannerUrl: img?.url,
@@ -396,6 +394,9 @@ export const create = mutation({
       bannerWidth: img?.width,
       bannerHeight: img?.height,
     });
+    await auditContent(ctx, admin, "create", "events", { id, label: fields.title });
+    if (fields.published) await auditContent(ctx, admin, "publish", "events", { id, label: fields.title });
+    return id;
   },
 });
 
@@ -409,7 +410,7 @@ export const update = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     const { id, banner, removeBanner, ...rest } = args;
     const existing = await ctx.db.get(id);
     if (!existing) throw new Error("Event not found.");
@@ -450,6 +451,26 @@ export const update = mutation({
       });
     }
     await ctx.db.patch(id, patch);
+    const updated = (await ctx.db.get(id))!;
+    const { published: was, ...before } = existing;
+    const { published: now, ...after } = updated;
+    const record = { id, label: updated.title };
+    await auditContent(ctx, admin, "update", "events", record, diff(before, after));
+    if (was !== now) await auditContent(ctx, admin, now ? "publish" : "unpublish", "events", record);
+  },
+});
+
+/** Shows or hides an event on the public site. */
+export const setPublished = mutation({
+  args: { id: v.id("events"), published: v.boolean() },
+  handler: async (ctx, { id, published }) => {
+    await notifySite(ctx, "events");
+    const admin = await requireEditor(ctx);
+    const event = await ctx.db.get(id);
+    if (!event) throw new Error("Event not found.");
+    if (event.published === published) return;
+    await ctx.db.patch(id, { published });
+    await auditContent(ctx, admin, published ? "publish" : "unpublish", "events", { id, label: event.title });
   },
 });
 
@@ -457,7 +478,7 @@ export const remove = mutation({
   args: { id: v.id("events") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireSuperAdmin(ctx);
     const event = await ctx.db.get(args.id);
     if (!event) return;
     const { people, sponsors, sessions, updates } = await children(ctx, event._id);
@@ -469,6 +490,7 @@ export const remove = mutation({
     ]);
     for (const row of [...people, ...sponsors, ...sessions, ...updates]) await ctx.db.delete(row._id);
     await ctx.db.delete(event._id);
+    await auditContent(ctx, admin, "delete", "events", { id: args.id, label: event.title });
   },
 });
 
@@ -494,7 +516,7 @@ export const savePerson = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     await requireEvent(ctx, args.eventId);
     const fields = {
       name: required(args.name, LIMITS.name, "Name"),
@@ -522,14 +544,17 @@ export const savePerson = mutation({
         ...posterFields,
         ...(args.order !== undefined && { order: args.order }),
       });
+      await auditContent(ctx, admin, "update", "eventPeople", { id: args.id, label: fields.name }, diff(existing, (await ctx.db.get(args.id))!));
       return args.id;
     }
-    return await ctx.db.insert("eventPeople", {
+    const personId = await ctx.db.insert("eventPeople", {
       eventId: args.eventId,
       ...fields,
       ...posterFields,
       order: args.order ?? Date.now(),
     });
+    await auditContent(ctx, admin, "create", "eventPeople", { id: personId, label: fields.name });
+    return personId;
   },
 });
 
@@ -538,7 +563,7 @@ export const movePerson = mutation({
   args: { id: v.id("eventPeople"), direction: v.union(v.literal("up"), v.literal("down")) },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    await requireEditor(ctx);
     const person = await ctx.db.get(args.id);
     if (!person) return;
     const peers = (
@@ -565,11 +590,12 @@ export const removePerson = mutation({
   args: { id: v.id("eventPeople") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireSuperAdmin(ctx);
     const person = await ctx.db.get(args.id);
     if (!person) return;
     await deleteMediaLater(ctx, [person.posterPublicId]);
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "eventPeople", { id: args.id, label: person.name });
   },
 });
 
@@ -589,7 +615,7 @@ export const saveSponsor = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     await requireEvent(ctx, args.eventId);
     const fields = {
       name: required(args.name, LIMITS.name, "Name"),
@@ -620,14 +646,17 @@ export const saveSponsor = mutation({
             ? { logoUrl: undefined, logoPublicId: undefined, logoWidth: undefined, logoHeight: undefined }
             : {}),
       });
+      await auditContent(ctx, admin, "update", "eventSponsors", { id: args.id, label: fields.name }, diff(existing, (await ctx.db.get(args.id))!));
       return args.id;
     }
-    return await ctx.db.insert("eventSponsors", {
+    const sponsorId = await ctx.db.insert("eventSponsors", {
       eventId: args.eventId,
       ...fields,
       ...logoFields,
       order: Date.now(),
     });
+    await auditContent(ctx, admin, "create", "eventSponsors", { id: sponsorId, label: fields.name });
+    return sponsorId;
   },
 });
 
@@ -636,7 +665,7 @@ export const moveSponsor = mutation({
   args: { id: v.id("eventSponsors"), direction: v.union(v.literal("up"), v.literal("down")) },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    await requireEditor(ctx);
     const sponsor = await ctx.db.get(args.id);
     if (!sponsor) return;
     const peers = (
@@ -663,11 +692,12 @@ export const removeSponsor = mutation({
   args: { id: v.id("eventSponsors") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireSuperAdmin(ctx);
     const sponsor = await ctx.db.get(args.id);
     if (!sponsor) return;
     await deleteMediaLater(ctx, [sponsor.logoPublicId]);
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "eventSponsors", { id: args.id, label: sponsor.name });
   },
 });
 
@@ -686,7 +716,7 @@ export const saveSession = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     const event = await requireEvent(ctx, args.eventId);
     const day = checkDate(args.day, "Day");
     if (day < event.startDate || day > event.endDate) {
@@ -708,9 +738,12 @@ export const saveSession = mutation({
       const existing = await ctx.db.get(args.id);
       if (!existing || existing.eventId !== args.eventId) throw new Error("Session not found.");
       await ctx.db.patch(args.id, fields);
+      await auditContent(ctx, admin, "update", "eventSessions", { id: args.id, label: fields.title }, diff(existing, (await ctx.db.get(args.id))!));
       return args.id;
     }
-    return await ctx.db.insert("eventSessions", { eventId: args.eventId, ...fields });
+    const sessionId = await ctx.db.insert("eventSessions", { eventId: args.eventId, ...fields });
+    await auditContent(ctx, admin, "create", "eventSessions", { id: sessionId, label: fields.title });
+    return sessionId;
   },
 });
 
@@ -718,8 +751,11 @@ export const removeSession = mutation({
   args: { id: v.id("eventSessions") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
-    if (await ctx.db.get(args.id)) await ctx.db.delete(args.id);
+    const admin = await requireSuperAdmin(ctx);
+    const session = await ctx.db.get(args.id);
+    if (!session) return;
+    await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "eventSessions", { id: args.id, label: session.title });
   },
 });
 
@@ -736,7 +772,7 @@ export const saveUpdate = mutation({
   },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireEditor(ctx);
     await requireEvent(ctx, args.eventId);
     const fields = {
       title: clean(args.title, LIMITS.updateTitle),
@@ -766,14 +802,17 @@ export const saveUpdate = mutation({
             ? { imageUrl: undefined, imagePublicId: undefined, imageWidth: undefined, imageHeight: undefined }
             : {}),
       });
+      await auditContent(ctx, admin, "update", "eventUpdates", { id: args.id, label: fields.title ?? fields.body.slice(0, 60) }, diff(existing, (await ctx.db.get(args.id))!));
       return args.id;
     }
-    return await ctx.db.insert("eventUpdates", {
+    const updateId = await ctx.db.insert("eventUpdates", {
       eventId: args.eventId,
       ...fields,
       ...imageFields,
       postedAt: Date.now(),
     });
+    await auditContent(ctx, admin, "create", "eventUpdates", { id: updateId, label: fields.title ?? fields.body.slice(0, 60) });
+    return updateId;
   },
 });
 
@@ -781,10 +820,11 @@ export const removeUpdate = mutation({
   args: { id: v.id("eventUpdates") },
   handler: async (ctx, args) => {
     await notifySite(ctx, "events");
-    await requireAdmin(ctx);
+    const admin = await requireSuperAdmin(ctx);
     const row = await ctx.db.get(args.id);
     if (!row) return;
     await deleteMediaLater(ctx, [row.imagePublicId]);
     await ctx.db.delete(args.id);
+    await auditContent(ctx, admin, "delete", "eventUpdates", { id: args.id, label: row.title ?? row.body.slice(0, 60) });
   },
 });
